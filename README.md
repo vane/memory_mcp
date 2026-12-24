@@ -231,7 +231,7 @@ Tests cover the storage layer (validation, tags, search semantics, pagination, f
 
 ## Releases
 
-Releases are manual: **Actions → Release → Run workflow** on `dev`. The workflow runs lint, type-check and tests at 100% coverage, builds the wheel with `python -m build --wheel`, and creates a GitHub Release tagged with `v<version>` from `pyproject.toml` (override with the `tag` input), attaching `memory_mcp-<version>-py3-none-any.whl` to the release. The version in `pyproject.toml` and `memory_mcp.__version__` must match, and the tag must not already exist.
+Releases are manual: **Actions → Release → Run workflow** on `dev`. The workflow runs lint, type-check and tests at 100% coverage, builds the wheel with `python -m build --wheel`, generates a `.sha256` checksum for it, and creates a GitHub Release tagged with `v<version>` from `pyproject.toml` (override with the `tag` input), attaching `memory_mcp-<version>-py3-none-any.whl` and `memory_mcp-<version>-py3-none-any.sha256` to the release. The version in `pyproject.toml` and `memory_mcp.__version__` must match, and the tag must not already exist.
 
 To install a published wheel:
 
@@ -240,6 +240,16 @@ pip install https://github.com/vane/memory_mcp/releases/latest/download/memory_m
 ```
 
 Replace `<version>` with the version shown on the release page.
+
+To verify the download's checksum, fetch the `.sha256` file from the same release and run:
+
+```sh
+curl -LO https://github.com/vane/memory_mcp/releases/latest/download/memory_mcp-<version>-py3-none-any.whl
+curl -LO https://github.com/vane/memory_mcp/releases/latest/download/memory_mcp-<version>-py3-none-any.sha256
+sha256sum -c memory_mcp-<version>-py3-none-any.sha256
+```
+
+(On macOS use `shasum -a 256 -c memory_mcp-<version>-py3-none-any.sha256`.)
 
 ## Limits
 
