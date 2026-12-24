@@ -88,7 +88,21 @@ Memory summaries returned by `remember`, `search_memories`, and `list_memories` 
 
 ## Database schema
 
-The memory metadata lives in a SQLite file at `--db` (default `~/.memory_mcp/memories.sqlite3`); file content is stored on disk in a sibling directory named after the database file stem, i.e. `<db_stem>_files/` (e.g. `memories_files/`). There are no migrations. Three tables are used: `memories`, `tags`, and the `memory_tags` relation between them.
+The memory metadata lives in a SQLite file at `--db` (default `~/.memory_mcp/memories.sqlite3`); file content is stored on disk in a sibling directory named after the database file stem, i.e. `<db_stem>_files/` (e.g. `memories_files/`). Three tables are used: `memories`, `tags`, and the `memory_tags` relation between them.
+
+### Migrations
+
+The schema is defined by versioned SQL files in `memory_mcp/sql/` (`0001_initial.sql`, `0002_*.sql`, …). On startup the store applies every pending file in prefix order, each inside its own transaction, and records it in the `migrations` table:
+
+```sql
+CREATE TABLE migrations (
+    crc32 INTEGER PRIMARY KEY, -- CRC32 of the migration SQL
+    name TEXT NOT NULL,         -- file name, e.g. '0001_initial.sql'
+    applied_at TEXT NOT NULL
+);
+```
+
+Applied migrations are immutable: on startup the store hashes each SQL file and verifies it matches the version recorded in `migrations`, raising an error if an already-applied file was edited. To change the schema, add a new numbered file.
 
 ### `memories` table
 

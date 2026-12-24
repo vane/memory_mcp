@@ -10,6 +10,10 @@ Binary content is stored on disk next to the database as ``<sha256>.<extension>`
 the ``memories.filename`` column holds that file name. A memory may hold text,
 a file, or both. Memories are soft-deleted: ``status`` is set to 1 and the row
 is hidden from every query.
+
+Schema changes are applied from versioned SQL files in the ``sql/`` directory
+next to this module. The ``migrations`` table records which files have run,
+keyed by their CRC32.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import os
 import re
 import sqlite3
 import threading
+import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -35,35 +40,19 @@ MAX_TAG_CHARS = 100
 MAX_TAGS = 100
 MAX_PAGE_SIZE = 100
 
+SQL_DIR = Path(__file__).parent / "sql"
+_MIGRATION_NAME_RE = re.compile(r"^(\d+)[_-](.+\.sql)$")
+
 _MIME_RE = re.compile(
     r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*(?:\s*;.*)?$"
 )
 
-_SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS memories (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    title TEXT NOT NULL,
-    text_content TEXT,
-    filename TEXT,
-    mime_type TEXT NOT NULL,
-    sha256 TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    status INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS tags (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    tag TEXT NOT NULL UNIQUE COLLATE NOCASE
-);
-
-CREATE TABLE IF NOT EXISTS memory_tags (
-    memory_id INTEGER NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
-    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
-    PRIMARY KEY (memory_id, tag_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_memory_tags_tag_id ON memory_tags (tag_id);
+_MIGRATIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS migrations (
+    crc32 INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TEXT NOT NULL
+)
 """
 
 _SUMMARY_COLUMNS = f"""
@@ -131,6 +120,11 @@ class Memory:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+
+
+def _sql_literal(value: str) -> str:
+    """Quote *value* as a SQL string literal."""
+    return "'" + value.replace("'", "''") + "'"
 
 
 def utc_now() -> str:
@@ -371,13 +365,19 @@ def _summary_from_row(row: sqlite3.Row) -> dict[str, Any]:
 class MemoryStore:
     """Thread-safe SQLite store; a new connection is opened per operation."""
 
-    def __init__(self, db_path: str | Path, files_dir: str | Path | None = None):
+    def __init__(
+        self,
+        db_path: str | Path,
+        files_dir: str | Path | None = None,
+        sql_dir: str | Path | None = None,
+    ):
         self.db_path = Path(db_path).expanduser()
         self.files_dir = (
             Path(files_dir).expanduser()
             if files_dir is not None
             else self.db_path.parent / f"{self.db_path.stem}_files"
         )
+        self.sql_dir = Path(sql_dir).expanduser() if sql_dir is not None else SQL_DIR
         self._init_lock = threading.Lock()
         self._initialized = False
         self._ensure_initialized()
@@ -394,10 +394,61 @@ class MemoryStore:
                 conn.execute("PRAGMA foreign_keys = ON")
                 conn.execute("PRAGMA busy_timeout = 10000")
                 conn.execute("PRAGMA journal_mode = WAL")
-                conn.executescript(_SCHEMA_SQL)
+                self._migrate(conn)
             finally:
                 conn.close()
             self._initialized = True
+
+    @staticmethod
+    def _discover_migrations(sql_dir: Path = SQL_DIR) -> list[tuple[int, str, str, Path]]:
+        """Return ``(crc32, name, sql, path)`` for every migration, ordered by prefix."""
+        found: list[tuple[int, int, str, str, Path]] = []
+        for path in sql_dir.glob("*.sql"):
+            match = _MIGRATION_NAME_RE.match(path.name)
+            if match is None:
+                raise MemoryStoreError(
+                    f"Migration file {path.name!r} does not follow the naming pattern "
+                    "'<version>_<name>.sql'."
+                )
+            order = int(match.group(1))
+            sql = path.read_text(encoding="utf-8").strip() or "-- empty migration"
+            crc32 = zlib.crc32(sql.encode("utf-8"))
+            found.append((order, crc32, path.name, sql, path))
+        found.sort(key=lambda item: (item[0], item[2]))
+        return [(crc32, name, sql, path) for _, crc32, name, sql, path in found]
+
+    def _migrate(self, conn: sqlite3.Connection) -> None:
+        """Apply pending SQL migrations and verify applied ones are unchanged."""
+        conn.executescript(_MIGRATIONS_TABLE_SQL)
+        applied = {
+            row[0]: int(row[1])
+            for row in conn.execute("SELECT name, crc32 FROM migrations").fetchall()
+        }
+        for crc32, name, sql, _path in self._discover_migrations(self.sql_dir):
+            if name in applied and applied[name] != crc32:
+                raise MemoryStoreError(
+                    f"Migration {name!r} was modified after being applied; "
+                    "add a new migration instead."
+                )
+            elif name not in applied:
+                script = "\n".join(
+                    [
+                        "BEGIN;",
+                        sql,
+                        "INSERT INTO migrations (crc32, name, applied_at) VALUES "
+                        f"({crc32}, {_sql_literal(name)}, {_sql_literal(utc_now())});",
+                        "COMMIT;",
+                    ]
+                )
+                try:
+                    conn.executescript(script)
+                except sqlite3.Error as exc:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise MemoryStoreError(
+                        f"Migration {name} (crc32 {crc32}) failed: {exc}"
+                    ) from exc
+                applied[name] = crc32
 
     @contextmanager
     def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
