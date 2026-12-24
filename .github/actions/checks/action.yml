@@ -1,0 +1,37 @@
+name: Checks
+description: Install, lint, type-check, and run tests with 100% coverage
+
+inputs:
+  python-version:
+    description: Python version
+    required: false
+    default: "3.11"
+
+runs:
+  using: composite
+  steps:
+    # Pinned to actions/setup-python v7.1.0.
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+        cache: pip
+
+    - name: Install
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+
+    - name: Lint
+      shell: bash
+      run: ruff check memory_mcp tests
+
+    - name: Type-check
+      shell: bash
+      run: mypy
+
+    - name: Test with coverage
+      shell: bash
+      run: |
+        coverage run -m pytest -q
+        coverage report -m --fail-under=100

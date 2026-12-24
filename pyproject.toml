@@ -14,7 +14,7 @@ dependencies = ["mcp>=2.4,<3"]
 memory-mcp = "memory_mcp.server:main"
 
 [project.optional-dependencies]
-dev = ["pytest", "coverage", "ruff", "mypy"]
+dev = ["pytest", "coverage", "ruff", "mypy", "build"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["memory_mcp"]

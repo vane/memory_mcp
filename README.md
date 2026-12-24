@@ -229,6 +229,18 @@ Lint and type-check:
 
 Tests cover the storage layer (validation, tags, search semantics, pagination, forgetting, persistence across reopen, on-disk file naming) and the MCP surface (tool listing, text/file/combined lifecycles, error cases, argument coercion, and a real stdio subprocess round trip).
 
+## Releases
+
+Releases are manual: **Actions → Release → Run workflow** on `dev`. The workflow runs lint, type-check and tests at 100% coverage, builds the wheel with `python -m build --wheel`, and creates a GitHub Release tagged with `v<version>` from `pyproject.toml` (override with the `tag` input), attaching `memory_mcp-<version>-py3-none-any.whl` to the release. The version in `pyproject.toml` and `memory_mcp.__version__` must match, and the tag must not already exist.
+
+To install a published wheel:
+
+```sh
+pip install https://github.com/vane/memory_mcp/releases/latest/download/memory_mcp-<version>-py3-none-any.whl
+```
+
+Replace `<version>` with the version shown on the release page.
+
 ## Limits
 
 - Pages are capped at 100 results (`limit` 1–100).

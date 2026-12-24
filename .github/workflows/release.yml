@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to v<version> from pyproject.toml)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark the release as a prerelease"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      # This repository uses SHA-256 object format; checkout supports it since
+      # v6.0.3 (actions/checkout#2439). Do not downgrade below v6.0.3.
+      # Pinned to actions/checkout v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/checks
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      # This repository uses SHA-256 object format; checkout supports it since
+      # v6.0.3 (actions/checkout#2439). Do not downgrade below v6.0.3.
+      # Pinned to actions/checkout v7.0.1.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Pinned to actions/setup-python v7.1.0.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Resolve version and tag
+        id: version
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          version=$(python -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
+          package_version=$(python -c "import memory_mcp; print(memory_mcp.__version__)")
+          if [ "$version" != "$package_version" ]; then
+            echo "pyproject version ($version) does not match memory_mcp.__version__ ($package_version)"
+            exit 1
+          fi
+          tag="$TAG_INPUT"
+          if [ -z "$tag" ]; then
+            tag="v$version"
+          fi
+          if git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag already exists"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Build wheel
+        run: python -m build --wheel
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          args=(release create "$TAG" dist/*.whl --target "$GITHUB_SHA" --title "$TAG" --generate-notes)
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
