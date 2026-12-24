@@ -162,8 +162,47 @@ def test_edited_migration_is_rejected(tmp_path):
         assert "t2" not in tables
 
 
+def test_missing_applied_migration_file_is_rejected(tmp_path):
+    sql_dir = _sql_dir(
+        tmp_path, {"0001_first.sql": "CREATE TABLE IF NOT EXISTS t1 (id INTEGER);"}
+    )
+    db = tmp_path / "db.sqlite3"
+    MemoryStore(db, sql_dir=sql_dir)
+
+    (sql_dir / "0001_first.sql").unlink()
+    with pytest.raises(MemoryStoreError, match="is missing from"):
+        MemoryStore(db, sql_dir=sql_dir)
+
+
+def test_duplicate_crc32_rolls_back_the_second_migration(tmp_path):
+    # Identical SQL gives the same crc32; the second insert hits the primary key
+    # and the whole second migration is rolled back.
+    same_sql = "CREATE TABLE IF NOT EXISTS t (id INTEGER);"
+    sql_dir = _sql_dir(
+        tmp_path, {"0001_a.sql": same_sql, "0002_b.sql": same_sql}
+    )
+    db = tmp_path / "db.sqlite3"
+
+    with pytest.raises(MemoryStoreError, match="UNIQUE constraint failed"):
+        MemoryStore(db, sql_dir=sql_dir)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM migrations").fetchone()[0] == 1
+
+
+def test_migration_that_closes_transaction_before_failing(tmp_path):
+    # The script rolls back its own transaction before the bad statement, so
+    # conn.in_transaction is already False when the error is raised.
+    sql_dir = _sql_dir(
+        tmp_path, {"0001_selfrollback.sql": "ROLLBACK;\nTHIS IS NOT SQL;"}
+    )
+    db = tmp_path / "db.sqlite3"
+    with pytest.raises(MemoryStoreError, match="0001_selfrollback.sql"):
+        MemoryStore(db, sql_dir=sql_dir)
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM migrations").fetchone()[0] == 0
+
+
 def test_bad_migration_filename_is_rejected(tmp_path):
     sql_dir = _sql_dir(tmp_path, {"not_numbered.sql": "SELECT 1;"})
     with pytest.raises(MemoryStoreError, match="naming pattern"):
         MemoryStore(tmp_path / "db.sqlite3", sql_dir=sql_dir)
-           

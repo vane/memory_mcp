@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS migrations (
 )
 """
 
-_SUMMARY_COLUMNS = f"""
+_SUMMARY_COLUMNS = """
     m.id,
     m.title,
     m.created_at,
@@ -164,7 +164,8 @@ def clean_mime_type(mime_type: str | None) -> str:
         raise MemoryValidationError("mime_type must not be empty")
     if not _MIME_RE.match(cleaned):
         raise MemoryValidationError(
-            f"mime_type {mime_type!r} is not a valid MIME type (expected e.g. 'image/png' or 'application/pdf')"
+            f"mime_type {mime_type!r} is not a valid MIME type "
+            "(expected e.g. 'image/png' or 'application/pdf')"
         )
     return cleaned
 
@@ -222,8 +223,6 @@ def normalize_tags(tags: list[str] | tuple[str, ...] | str | None) -> list[str] 
                 raise MemoryValidationError(
                     "tags string looks like a JSON array but could not be parsed"
                 ) from exc
-            if not isinstance(parsed, list):
-                raise MemoryValidationError("tags must be a list of strings")
             values: list[Any] = parsed
         else:
             values = [part for part in re.split(r"[,;\n]+", raw)]
@@ -264,8 +263,6 @@ def decode_base64(value: str) -> bytes:
         data = base64.b64decode(compact, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise MemoryValidationError("file content is not valid base64") from exc
-    if not data:
-        raise MemoryValidationError("file content must not be empty")
     return data
 
 
@@ -424,31 +421,40 @@ class MemoryStore:
             row[0]: int(row[1])
             for row in conn.execute("SELECT name, crc32 FROM migrations").fetchall()
         }
-        for crc32, name, sql, _path in self._discover_migrations(self.sql_dir):
-            if name in applied and applied[name] != crc32:
+        discovered = self._discover_migrations(self.sql_dir)
+        by_name = {name: crc32 for crc32, name, _sql, _path in discovered}
+        # Verify recorded migrations are intact.
+        for name, crc32 in applied.items():
+            if name not in by_name:
+                raise MemoryStoreError(
+                    f"Applied migration {name!r} is missing from {str(self.sql_dir)!r}."
+                )
+            if by_name[name] != crc32:
                 raise MemoryStoreError(
                     f"Migration {name!r} was modified after being applied; "
                     "add a new migration instead."
                 )
-            elif name not in applied:
-                script = "\n".join(
-                    [
-                        "BEGIN;",
-                        sql,
-                        "INSERT INTO migrations (crc32, name, applied_at) VALUES "
-                        f"({crc32}, {_sql_literal(name)}, {_sql_literal(utc_now())});",
-                        "COMMIT;",
-                    ]
-                )
-                try:
-                    conn.executescript(script)
-                except sqlite3.Error as exc:
-                    if conn.in_transaction:
-                        conn.execute("ROLLBACK")
-                    raise MemoryStoreError(
-                        f"Migration {name} (crc32 {crc32}) failed: {exc}"
-                    ) from exc
-                applied[name] = crc32
+        # Apply each pending SQL file in its own transaction and record its crc32.
+        for crc32, name, sql, _path in discovered:
+            if name in applied:
+                continue
+            script = "\n".join(
+                [
+                    "BEGIN IMMEDIATE;",
+                    sql,
+                    "INSERT INTO migrations (crc32, name, applied_at) VALUES "
+                    f"({crc32}, {_sql_literal(name)}, {_sql_literal(utc_now())});",
+                    "COMMIT;",
+                ]
+            )
+            try:
+                conn.executescript(script)
+            except sqlite3.Error as exc:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise MemoryStoreError(
+                    f"Migration {name} (crc32 {crc32}) failed: {exc}"
+                ) from exc
 
     @contextmanager
     def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:

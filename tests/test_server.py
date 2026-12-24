@@ -5,19 +5,24 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sqlite3
 import sys
 from pathlib import Path
+from typing import Any
 
+import pytest
 from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import TextContent
 
-from memory_mcp.server import create_server
+import memory_mcp.server as server_module
+from memory_mcp.server import _parse_args, _run, create_server, main
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + bytes(range(16))
 
 
-async def _call(client: Client, name: str, args: dict | None = None):
+async def _call(client: Client, name: str, args: dict[str, Any] | None = None):
     return await client.call_tool(name, args or {})
 
 
@@ -144,7 +149,9 @@ def test_file_memory_and_combined_text_and_file(tmp_path):
             assert "omitted" in payload["note"]
 
             # File content comes back as base64 text (read from disk).
-            fetched = await _call(client, "get_memory", {"memory_id": memory_id, "include_binary": True})
+            fetched = await _call(
+                client, "get_memory", {"memory_id": memory_id, "include_binary": True}
+            )
             base = _text_json(fetched)
             assert base["text_content"] == "billing service diagram"
             bin_payload = json.loads(fetched.content[1].text)
@@ -161,7 +168,9 @@ def test_file_memory_and_combined_text_and_file(tmp_path):
             assert blob.structured_content["memory"]["has_binary"] is True
             assert blob.structured_content["memory"]["text_size"] == 0
             assert "filename" not in blob.structured_content["memory"]
-            blob_fetched = await _call(client, "get_memory", {"memory_id": blob_id, "include_binary": True})
+            blob_fetched = await _call(
+                client, "get_memory", {"memory_id": blob_id, "include_binary": True}
+            )
             assert json.loads(blob_fetched.content[1].text)["content_base64"] == image_b64
 
             # The file lives on disk next to the database, named <sha256>.png.
@@ -182,14 +191,20 @@ def test_error_cases_are_model_readable(tmp_path):
 
     async def main():
         async with Client(server) as client:
-            cases = [
+            cases: list[tuple[str, dict[str, Any]]] = [
                 ("get_memory", {"memory_id": 12345}),
                 ("forget_memory", {"memory_id": 12345}),
                 ("remember", {"title": "  ", "mime_type": "text/plain", "text": "x"}),
                 ("remember", {"title": "T", "mime_type": "text/plain", "text": "   "}),
                 ("remember", {"title": "T", "mime_type": "text/plain"}),
-                ("remember", {"title": "T", "mime_type": "image/png", "file_base64": "!!!bad!!!"}),
-                ("remember", {"title": "T", "file_base64": "aGVsbG8="}),  # mime_type missing for a file
+                (
+                    "remember",
+                    {"title": "T", "mime_type": "image/png", "file_base64": "!!!bad!!!"},
+                ),
+                (
+                    "remember",
+                    {"title": "T", "file_base64": "aGVsbG8="},
+                ),  # mime_type missing for a file
             ]
             results = []
             for name, args in cases:
@@ -224,7 +239,12 @@ def test_string_arguments_from_clients_are_coerced(tmp_path):
             added = await _call(
                 client,
                 "remember",
-                {"title": "Coerced", "mime_type": "text/plain", "text": "hello", "tags": '["Alpha", "beta"]'},
+                {
+                    "title": "Coerced",
+                    "mime_type": "text/plain",
+                    "text": "hello",
+                    "tags": '["Alpha", "beta"]',
+                },
             )
             assert not added.is_error
             assert added.structured_content["memory"]["tags"] == ["Alpha", "beta"]
@@ -270,3 +290,79 @@ def test_stdio_subprocess_round_trip(tmp_path):
     memory_id, file_created = asyncio.run(main())
     assert memory_id == 1
     assert file_created
+
+
+def test_run_converts_sqlite_errors():
+    def action():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    with pytest.raises(ToolError, match="Database error: disk I/O error"):
+        _run(action)
+
+
+def test_parse_args_defaults_and_overrides(monkeypatch, tmp_path):
+    monkeypatch.delenv("MEMORY_MCP_DB", raising=False)
+    defaults = _parse_args([])
+    assert defaults.transport == "stdio"
+    assert defaults.host == "127.0.0.1"
+    assert defaults.port == 8000
+    assert defaults.log_level == "INFO"
+
+    overrides = _parse_args(
+        [
+            "--db",
+            str(tmp_path / "x.sqlite3"),
+            "--transport",
+            "sse",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "9000",
+            "--log-level",
+            "DEBUG",
+        ]
+    )
+    assert overrides.db == str(tmp_path / "x.sqlite3")
+    assert overrides.transport == "sse"
+    assert overrides.host == "0.0.0.0"
+    assert overrides.port == 9000
+    assert overrides.log_level == "DEBUG"
+
+
+def test_parse_args_uses_env_db(monkeypatch):
+    monkeypatch.setenv("MEMORY_MCP_DB", "/tmp/from-env.sqlite3")
+    assert _parse_args([]).db == "/tmp/from-env.sqlite3"
+
+
+def test_main_module_exposes_main():
+    import importlib
+
+    module = importlib.import_module("memory_mcp.__main__")
+    assert module.main is server_module.main
+
+
+class _FakeServer:
+    def __init__(self):
+        self.calls: list[dict[str, Any]] = []
+
+    def run(self, **kwargs: Any) -> None:
+        self.calls.append(kwargs)
+
+
+@pytest.mark.parametrize(
+    ("transport", "expected_kwargs"),
+    [
+        ("stdio", {"transport": "stdio"}),
+        ("sse", {"transport": "sse", "host": "127.0.0.1", "port": 8000}),
+        (
+            "streamable-http",
+            {"transport": "streamable-http", "host": "127.0.0.1", "port": 8000},
+        ),
+    ],
+)
+def test_main_runs_selected_transport(monkeypatch, tmp_path, transport, expected_kwargs):
+    fake = _FakeServer()
+    monkeypatch.setattr(server_module, "build_server", lambda store: fake)
+    main(["--db", str(tmp_path / "m.sqlite3"), "--transport", transport])
+    assert fake.calls == [expected_kwargs]
+    assert (tmp_path / "m.sqlite3").exists()

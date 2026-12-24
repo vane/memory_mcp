@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import sqlite3
 
 import pytest
 
 from memory_mcp.storage import (
     MemoryNotFoundError,
     MemoryStore,
+    MemoryStoreError,
     MemoryValidationError,
+    _clean_phrases,
+    clean_mime_type,
     decode_base64,
     extension_for_mime_type,
     normalize_tags,
@@ -55,6 +57,33 @@ def test_decode_base64_rejects_invalid_input():
         decode_base64("!!!not base64!!!")
     with pytest.raises(MemoryValidationError, match="non-empty"):
         decode_base64("")
+
+
+def test_clean_mime_type_validates_input():
+    assert clean_mime_type(" IMAGE/PNG ") == "image/png"
+    with pytest.raises(MemoryValidationError, match="mime_type is required"):
+        clean_mime_type(None)
+    with pytest.raises(MemoryValidationError, match="must be a string"):
+        clean_mime_type(123)  # type: ignore[arg-type]
+    with pytest.raises(MemoryValidationError, match="must not be empty"):
+        clean_mime_type("   ")
+
+
+def test_clean_phrases_validates_input():
+    assert _clean_phrases(None) == []
+    assert _clean_phrases("  a b  ") == ["a b"]
+    with pytest.raises(MemoryValidationError, match="phrases must be a list"):
+        _clean_phrases(123)  # type: ignore[arg-type]
+    with pytest.raises(MemoryValidationError, match="each phrase"):
+        _clean_phrases(["a", 1])  # type: ignore[list-item]
+
+
+def test_normalize_tags_rejects_invalid_type_and_skips_empty():
+    assert normalize_tags(["", "  ", "ok"]) == ["ok"]
+    with pytest.raises(MemoryValidationError, match="must be a list of strings"):
+        normalize_tags(123)  # type: ignore[arg-type]
+    with pytest.raises(MemoryValidationError, match="too many tags"):
+        normalize_tags([f"t{i}" for i in range(101)])
 
 
 def test_extension_for_mime_type():
@@ -113,7 +142,13 @@ def test_add_and_get_file_memory_stores_file_on_disk(store):
 
 def test_memory_can_hold_text_and_file_together(store):
     blob = b"raw bytes"
-    memory = store.add(title="Both", mime_type="application/octet-stream", text="caption text", filename=blob, tags=["mix"])
+    memory = store.add(
+        title="Both",
+        mime_type="application/octet-stream",
+        text="caption text",
+        filename=blob,
+        tags=["mix"],
+    )
     assert memory.text_content == "caption text"
     assert memory.filename.endswith(".bin")
     assert store.read_file(memory.filename) == blob
@@ -143,6 +178,24 @@ def test_validation_errors(store):
         store.add(title="t", filename=b"abc")
     with pytest.raises(MemoryValidationError, match="not a valid MIME type"):
         store.add(title="t", mime_type="nonsense", text="x")
+    with pytest.raises(MemoryValidationError, match="title must be a string"):
+        store.add(title=123, mime_type="text/plain", text="x")  # type: ignore[arg-type]
+    with pytest.raises(MemoryValidationError, match="text must be a string"):
+        store.add(title="t", mime_type="text/plain", text=123)  # type: ignore[arg-type]
+    with pytest.raises(MemoryValidationError, match="file content must be bytes"):
+        store.add(title="t", mime_type="image/png", filename="not bytes")  # type: ignore[arg-type]
+
+
+def test_read_file_missing_raises(store):
+    with pytest.raises(MemoryStoreError, match="is missing"):
+        store.read_file("does-not-exist.bin")
+
+
+def test_connect_ignores_rollback_failure(store):
+    with pytest.raises(RuntimeError, match="boom"):
+        with store._connect(write=True) as conn:
+            conn.execute("ROLLBACK")
+            raise RuntimeError("boom")
 
 
 # --------------------------------------------------------------------- search
@@ -155,10 +208,18 @@ def test_search_matches_title_and_text_phrases(store):
         text="Run make deploy then verify the quick brown fox.",
         tags=["ops", "deploy"],
     )
-    store.add(title="Cooking", mime_type="text/plain", text="Boil pasta for ten minutes.", tags=["food"])
-    store.add(title="Arch", mime_type="text/plain", text="architecture diagram for billing", tags=["design"])
+    store.add(
+        title="Cooking", mime_type="text/plain", text="Boil pasta for ten minutes.", tags=["food"]
+    )
+    store.add(
+        title="Arch",
+        mime_type="text/plain",
+        text="architecture diagram for billing",
+        tags=["design"],
+    )
 
-    titles = lambda res: [m["title"] for m in res["memories"]]
+    def titles(res):
+        return [m["title"] for m in res["memories"]]
 
     assert titles(store.search_memories(phrases=["quick"])) == ["Deploy runbook"]
     assert titles(store.search_memories(phrases=["brown fox"])) == ["Deploy runbook"]  # phrase
@@ -177,6 +238,13 @@ def test_search_matches_title_and_text_phrases(store):
     # LIKE wildcards typed by the user are treated literally.
     assert store.search_memories(phrases=["%"])["total"] == 0
     assert store.search_memories(phrases=["_"])["total"] == 0
+
+
+def test_search_treats_backslash_literally(store):
+    store.add(title="Windows path", mime_type="text/plain", text=r"C:\Users\demo")
+    assert store.search_memories(phrases=[r"\Users"])["total"] == 1
+    # A bare backslash is not a LIKE escape and must not match everything.
+    assert store.search_memories(phrases=["a\\b"])["total"] == 0
 
 
 def test_phrases_are_normalized(store):
@@ -203,7 +271,12 @@ def test_search_browses_only_through_list_memories(store):
 
 def test_search_filters_apply_with_phrases(store):
     store.add(title="Deploy text", mime_type="text/plain", text="pipeline", tags=["ops"])
-    store.add(title="Deploy diagram", mime_type="text/plain", text="architecture", tags=["ops", "design"])
+    store.add(
+        title="Deploy diagram",
+        mime_type="text/plain",
+        text="architecture",
+        tags=["ops", "design"],
+    )
 
     found = store.search_memories(phrases=["deploy"], tags=["design"])
     assert found["total"] == 1
@@ -303,7 +376,9 @@ def test_memory_summary_hides_internal_fields(store):
 def test_data_survives_reopen(tmp_path):
     db = tmp_path / "db.sqlite3"
     first = MemoryStore(db)
-    mem = first.add(title="Persisted", mime_type="text/plain", text="persistent walrus", tags=["keep"])
+    mem = first.add(
+        title="Persisted", mime_type="text/plain", text="persistent walrus", tags=["keep"]
+    )
     file_mem = first.add(title="Blob", mime_type="image/png", filename=b"\x00\x01\x02")
     forgotten = first.add(title="Gone", mime_type="text/plain", text="ephemeral dodo")
     first.forget(forgotten.id)
@@ -312,6 +387,7 @@ def test_data_survives_reopen(tmp_path):
     assert second.get(mem.id).text_content == "persistent walrus"
     reopened = second.get(file_mem.id)
     assert reopened.filename == file_mem.filename
+    assert reopened.filename is not None
     assert second.read_file(reopened.filename) == b"\x00\x01\x02"
     assert second.search_memories(phrases=["walrus"])["total"] == 1
     assert second.search_memories(phrases=["dodo"])["total"] == 0
@@ -365,7 +441,9 @@ def test_unused_tags_are_not_removed_when_memory_is_forgotten(store):
 
 
 def test_filter_and_search_use_relation_tables(store):
-    store.add(title="Deploy notes", mime_type="text/plain", text="pipeline steps", tags=["ops", "deploy"])
+    store.add(
+        title="Deploy notes", mime_type="text/plain", text="pipeline steps", tags=["ops", "deploy"]
+    )
     store.add(title="Diagram", mime_type="image/png", filename=b"img", tags=["ops", "design"])
 
     by_tag = store.list_memories(tags=["design"])

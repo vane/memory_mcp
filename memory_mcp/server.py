@@ -27,10 +27,8 @@ from pydantic import Field
 from . import __version__
 from .storage import (
     MAX_PAGE_SIZE,
-    MemoryNotFoundError,
     MemoryStore,
     MemoryStoreError,
-    MemoryValidationError,
     decode_base64,
 )
 
@@ -41,6 +39,11 @@ ENV_DB_PATH = "MEMORY_MCP_DB"
 
 TagsInput = list[str] | str | None
 PhrasesInput = list[str] | str
+
+_TAGS_DESCRIPTION = (
+    "Tags as a list of strings, a comma-separated string, or a JSON array string; "
+    "matched case-insensitively and deduplicated."
+)
 
 MemoryId = Annotated[int, Field(ge=1, description="Numeric id of the memory.")]
 PhrasesParam = Annotated[
@@ -56,21 +59,11 @@ PhrasesParam = Annotated[
 ]
 TagFilter = Annotated[
     TagsInput,
-    Field(
-        description=(
-            "Optional tag filter: a list of tags or a comma-separated string. "
-            "Tags are matched case-insensitively."
-        )
-    ),
+    Field(description="Optional tag filter. " + _TAGS_DESCRIPTION),
 ]
 TagsParam = Annotated[
     TagsInput,
-    Field(
-        description=(
-            "Tags for this memory: a list of strings, a comma-separated string, "
-            "or a JSON array string. Tags are stored deduplicated (case-insensitive)."
-        )
-    ),
+    Field(description="Tags for this memory. " + _TAGS_DESCRIPTION),
 ]
 
 READ_ONLY = ToolAnnotations(
@@ -111,8 +104,6 @@ def _run(action: Any) -> Any:
     """Execute a store operation, converting expected failures into ToolError."""
     try:
         return action()
-    except (MemoryValidationError, MemoryNotFoundError) as exc:
-        raise ToolError(str(exc)) from exc
     except MemoryStoreError as exc:
         raise ToolError(str(exc)) from exc
     except sqlite3.Error as exc:
@@ -318,7 +309,10 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--db",
         default=os.environ.get(ENV_DB_PATH) or str(DEFAULT_DB_PATH),
-        help="Path to the SQLite database file (default: $MEMORY_MCP_DB or ~/.memory_mcp/memories.sqlite3).",
+        help=(
+            "Path to the SQLite database file "
+            "(default: $MEMORY_MCP_DB or ~/.memory_mcp/memories.sqlite3)."
+        ),
     )
     parser.add_argument(
         "--transport",
@@ -347,7 +341,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     db_path = Path(args.db).expanduser()
     store = MemoryStore(db_path)
     server = build_server(store)
-    logger.info("memory-mcp %s using database %s (transport=%s)", __version__, db_path, args.transport)
+    logger.info(
+        "memory-mcp %s using database %s (transport=%s)",
+        __version__,
+        db_path,
+        args.transport,
+    )
 
     if args.transport == "stdio":
         server.run(transport="stdio")
@@ -355,7 +354,3 @@ def main(argv: Sequence[str] | None = None) -> None:
         server.run(transport="sse", host=args.host, port=args.port)
     else:
         server.run(transport="streamable-http", host=args.host, port=args.port)
-
-
-if __name__ == "__main__":  # pragma: no cover
-    main()

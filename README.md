@@ -203,8 +203,28 @@ memory_id=2 tag_id=3
 ## Development
 
 ```sh
-.venv/bin/pip install -e ".[dev]"   # or: pip install pytest
+.venv/bin/pip install -e ".[dev]"   # pytest, coverage, ruff, mypy
 .venv/bin/python -m pytest
+```
+
+Run the tests with branch coverage:
+
+```sh
+.venv/bin/coverage run -m pytest
+.venv/bin/coverage report -m
+```
+
+Or in one line, showing the missing lines per file:
+
+```sh
+.venv/bin/coverage run -m pytest -q && .venv/bin/coverage report -m
+```
+
+Lint and type-check:
+
+```sh
+.venv/bin/ruff check memory_mcp tests
+.venv/bin/mypy
 ```
 
 Tests cover the storage layer (validation, tags, search semantics, pagination, forgetting, persistence across reopen, on-disk file naming) and the MCP surface (tool listing, text/file/combined lifecycles, error cases, argument coercion, and a real stdio subprocess round trip).
