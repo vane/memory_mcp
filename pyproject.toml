@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "memory-mcp"
-version = "1.0.0"
+version = "1.0.1"
 description = "MCP server that gives models a persistent SQLite-backed memory for text and binary data"
 readme = "README.md"
 requires-python = ">=3.11"
