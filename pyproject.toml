@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "memory-mcp"
+version = "1.0.0"
+description = "MCP server that gives models a persistent SQLite-backed memory for text and binary data"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp>=2.4,<3"]
+
+[project.scripts]
+memory-mcp = "memory_mcp.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["memory_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
